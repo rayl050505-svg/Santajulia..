@@ -188,6 +188,16 @@
   .status.done{ color:var(--green); }
   .status.error{ color:var(--brick); }
 
+  .item{ position:relative; overflow:hidden; }
+  .progressBar{
+    position:absolute;
+    left:0; bottom:0;
+    height:2px;
+    background:var(--gold);
+    width:0%;
+    transition:width .15s ease;
+  }
+
   .actions{
     margin-top:24px;
     display:flex;
@@ -358,7 +368,7 @@
    CONFIGURACIÓN — reemplazá esta URL por la de tu
    implementación de Google Apps Script (ver INSTRUCCIONES.md)
    ====================================================== */
-const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzqHFOFUbpEyuOaAf0LDIRGWFm_JB0uamRoUxD5E4gI8TOWpoiCmlvhtaVpuzi5hx3zVg/exec";
+const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxeOGqt-gKQceD6tUsUPCZFw0-LPj5IBsk9WDX52XWgetXgcZDnnqQ6LiQ9dk7aWm2L/exec";
 
 const dropzone = document.getElementById('dropzone');
 const fileInput = document.getElementById('fileInput');
@@ -408,6 +418,7 @@ function renderQueue(){
       <span class="name">${item.file.name}</span>
       <span class="size">${humanSize(item.file.size)}</span>
       <span class="status ${item.status}" id="status-${i}">${statusLabel(item.status)}</span>
+      <div class="progressBar" id="bar-${i}"></div>
     `;
     queue.appendChild(row);
     item.el = row;
@@ -436,32 +447,67 @@ function fileToBase64(file){
   });
 }
 
-async function uploadOne(i){
-  const item = files[i];
-  setStatus(i, 'uploading');
-  try{
-    const base64 = await fileToBase64(item.file);
-    const payload = {
-      filename: item.file.name,
-      mimeType: item.file.type || 'application/octet-stream',
-      data: base64,
-      uploader: uploaderInput.value || ''
-    };
-    const res = await fetch(SCRIPT_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload)
-    });
-    const result = await res.json();
-    if (result.ok){
-      setStatus(i, 'done');
-      uploadedCount++;
-    } else {
-      setStatus(i, 'error');
-    }
-  } catch(err){
-    setStatus(i, 'error');
+function setProgress(i, pct){
+  const bar = document.getElementById('bar-' + i);
+  if (bar) bar.style.width = pct + '%';
+  const el = document.getElementById('status-' + i);
+  if (el && files[i].status === 'uploading'){
+    el.textContent = pct < 100 ? ('Subiendo ' + pct + '%') : 'Guardando…';
   }
+}
+
+function uploadOne(i){
+  return new Promise((resolve) => {
+    const item = files[i];
+    setStatus(i, 'uploading');
+    setProgress(i, 0);
+
+    fileToBase64(item.file).then(base64 => {
+      const payload = JSON.stringify({
+        filename: item.file.name,
+        mimeType: item.file.type || 'application/octet-stream',
+        data: base64,
+        uploader: uploaderInput.value || ''
+      });
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', SCRIPT_URL, true);
+      xhr.setRequestHeader('Content-Type', 'text/plain;charset=utf-8');
+
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable){
+          const pct = Math.round((e.loaded / e.total) * 100);
+          setProgress(i, pct);
+        }
+      };
+
+      xhr.onload = () => {
+        try{
+          const result = JSON.parse(xhr.responseText);
+          if (result.ok){
+            setStatus(i, 'done');
+            setProgress(i, 100);
+            uploadedCount++;
+          } else {
+            setStatus(i, 'error');
+          }
+        } catch(err){
+          setStatus(i, 'error');
+        }
+        resolve();
+      };
+
+      xhr.onerror = () => {
+        setStatus(i, 'error');
+        resolve();
+      };
+
+      xhr.send(payload);
+    }).catch(() => {
+      setStatus(i, 'error');
+      resolve();
+    });
+  });
 }
 
 const filesList = document.getElementById('filesList');
@@ -494,7 +540,7 @@ async function loadFiles(){
       const row = document.createElement('div');
       row.className = 'fileRow';
       row.innerHTML = `
-        <a href="${f.url}" target="_blank" rel="noopener">${f.name}</a>
+        <a href="${f.downloadUrl}" download="${f.name}">${f.name}</a>
         <span class="meta">${humanSize(f.size)} · ${humanDate(f.date)}</span>
       `;
       filesList.appendChild(row);
